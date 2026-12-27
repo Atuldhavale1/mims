@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Stores and plant</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>body{background:#e9edf0}nav{background:#183642}nav button{color:#fff;text-align:left;border:0;background:none;padding:.6rem 1rem}
+nav button.on{background:#f2b705;color:#111}@media(min-width:768px){nav{min-height:100vh;width:210px}}.kpi{background:#fff;border-left:6px solid #f2b705;padding:1rem}
+    </style>
+</head>
+<body>
+<form id="login" class="container mt-5" style="max-width:340px"><h1 class="h4">Stores and plant</h1>
+    <input name="u" class="form-control mb-2" placeholder="Username" required><input name="p" type="password"
+                                                                                     class="form-control mb-2"
+                                                                                     placeholder="Password" required>
+    <button class="btn btn-dark w-100">Sign in</button>
+</form>
+<div id="app" class="d-none d-md-flex">
+    <nav class="d-flex flex-md-column flex-wrap"></nav>
+    <main class="flex-grow-1 p-3" style="min-width:0"><h1 class="h4" id="title"></h1>
+        <div id="msg" role="alert"></div>
+        <div id="view"></div>
+    </main>
+</div>
+<script>
+    let auth, role, editing, mats=[];
+    const $=s=>document.querySelector(s), esc=v=>String(v??'').replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+    async function api(path,method='GET',body){
+      const r=await fetch('/api/'+path,{method,headers:{Authorization:auth,'X-Requested-With':'XMLHttpRequest','Content-Type':'application/json'},body:body&&JSON.stringify(body)});
+      const t=await r.text(), d=t?JSON.parse(t):null;
+      if(!r.ok) throw Error(r.status==401?'Wrong username or password':r.status==403?'Your role cannot do this':d?.message||'Check the values entered');
+      return d;
+    }
+    const say=(m,k='danger')=>$('#msg').innerHTML=`<div class="alert alert-${k}">${esc(m)}</div>`;
+    const table=(rows,extra)=>rows.length?`<input class="form-control mb-2" placeholder="Search" oninput="for(const r of this.nextElementSibling.querySelectorAll('tbody tr'))r.hidden=!r.textContent.toLowerCase().includes(this.value.toLowerCase())"><div class="table-responsive"><table class="table table-sm bg-white"><thead><tr>${Object.keys(rows[0]).map(k=>`<th>${k.replace('_',' ')}</th>`).join('')}${extra?'<th></th>':''}</tr></thead><tbody>${rows.map(r=>`<tr>${Object.values(r).map(v=>`<td>${esc(v)}</td>`).join('')}${extra?`<td class="text-nowrap">${extra(r)}</td>`:''}</tr>`).join('')}</tbody></table></div>`:'<p>No records yet.</p>';
+    const form=(id,fields,label)=>`<form id="${id}" class="row g-2 mb-3">${fields.map(([n,l,t='text',opt])=>`<label class="col-6 col-lg-3">${l}${Array.isArray(t)?`<select name="${n}" class="form-select">${t.map(([v,x])=>`<option value="${esc(v)}">${esc(x)}</option>`).join('')}</select>`:`<input name="${n}" type="${t}" step="0.01" min="0" class="form-control" ${opt?'':'required'}>`}</label>`).join('')}<div class="col-12"><button class="btn btn-dark">${label}</button></div></form>`;
+    const onSave=(id,fn)=>$('#'+id).onsubmit=async e=>{e.preventDefault();try{await fn(Object.fromEntries([...new FormData(e.target)].map(([k,v])=>[k,v||null])));await show(current);say('Saved','success')}catch(x){say(x.message)}};
+    const can=(...r)=>role=='ADMIN'||r.includes(role);
+    const pages={
+     async Dashboard(){
+      const [m,e,h]=await Promise.all([api('materials'),api('equipment'),api('stock')]), low=m.filter(x=>x.stock<=x.min_qty);
+      const k=[['Materials',m.length],['Stock value (₹)',m.reduce((s,x)=>s+x.stock*x.unit_cost,0).toLocaleString('en-IN')],['Low stock',low.length],['Equipment',e.length]];
+      $('#view').innerHTML=`<div class="row g-2 mb-3">${k.map(([l,v])=>`<div class="col-6 col-lg-3"><div class="kpi">${l}<div class="h3">${v}</div></div></div>`).join('')}</div><h2 class="h5">Low stock</h2>${table(low.map(x=>({code:x.code,name:x.name,stock:x.stock,minimum:x.min_qty})))}<h2 class="h5">Recent transactions</h2>${table(h.slice(0,8))}`;
+     },
+     async Materials(){
+      mats=await api('materials'); editing=null; const w=can('INVENTORY');
+      $('#view').innerHTML=(w?form('f',[['code','Code'],['name','Name'],['category','Category'],['spec','Specification','text',1],['unit','Unit'],['unitCost','Unit cost','number'],['minQty','Minimum','number'],['maxQty','Maximum','number'],['requiredQty','Required','number']],'Save material'):'')+
+       table(mats.map(x=>({id:x.id,code:x.code,name:x.name,category:x.category,unit:x.unit,stock:x.stock,required:x.required_qty,shortfall:Math.max(0,x.required_qty-x.stock)})),w&&(r=>`<button class="btn btn-sm btn-outline-dark" onclick="edit(${r.id})">Edit</button> <button class="btn btn-sm btn-outline-danger" onclick="del(${r.id})">Delete</button>`));
+      if(w)onSave('f',d=>api(editing?'materials/'+editing:'materials',editing?'PUT':'POST',d));
+     },
+     async Stock(){
+      const [m,h]=await Promise.all([api('materials'),api('stock')]), w=can('INVENTORY','STORE');
+      $('#view').innerHTML=(w?form('f',[['materialId','Material','',0],['type','Movement',[['IN','Receive'],['OUT','Issue']]],['qty','Quantity','number'],['ref','GRN or job number']],'Record movement'):'')+table(h);
+      if(!w)return;
+      $('[name=materialId]').outerHTML=`<select name="materialId" class="form-select">${m.map(x=>`<option value="${x.id}">${esc(x.name)} (${x.stock} ${esc(x.unit)})</option>`).join('')}</select>`;
+      onSave('f',d=>api('stock','POST',d));
+     },
+     async Equipment(){
+      const w=can('INVENTORY');
+      $('#view').innerHTML=(w?form('f',[['code','Equipment ID'],['name','Name'],['manufacturer','Manufacturer','text',1],['model','Model','text',1],['purchaseDate','Purchase date','date',1],['value','Purchase value','number',1],['location','Location','text',1],['status','Status',['Available','In use','Under repair'].map(s=>[s,s])]],'Register equipment'):'')+table(await api('equipment'));
+      if(w)onSave('f',d=>api('equipment','POST',d));
+     },
+     async Reports(){
+      const day=new Date().toLocaleDateString('en-CA');
+      $('#view').innerHTML=form('f',[['from','From','date'],['to','To','date']],'Show report')+'<div id="out"></div>';
+      $('[name=from]').value=day.slice(0,8)+'01'; $('[name=to]').value=day;
+      $('#f').onsubmit=async e=>{e.preventDefault();try{
+       const q=new URLSearchParams(new FormData(e.target)), rows=await api('report?'+q);
+       $('#out').innerHTML=`<button class="btn btn-outline-dark me-2 mb-2" id="csv">Export for Excel (CSV)</button><button class="btn btn-outline-dark mb-2" onclick="print()">Print or save PDF</button>`+table(rows);
+       $('#csv').onclick=()=>{const cell=v=>{let s=String(v);if(/^[=+@\t]|^-\D/.test(s))s="'"+s;return `"${s.replace(/"/g,'""')}"`};
+        const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+[Object.keys(rows[0]||{}),...rows.map(Object.values)].map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv'}));a.download='stock-report.csv';a.click()};
+      }catch(x){say(x.message)}};
+     }
+    };
+    let current;
+    async function show(p){current=p;$('#title').textContent=p;$('#msg').innerHTML='';document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.textContent==p));try{await pages[p]()}catch(x){say(x.message)}}
+    function edit(id){const m=mats.find(x=>x.id==id);editing=id;for(const i of $('#f').elements)if(i.name)i.value=m[i.name.replace(/[A-Z]/g,c=>'_'+c.toLowerCase())]??'';scrollTo(0,0)}
+    async function del(id){if(!confirm('Delete this material?'))return;try{await api('materials/'+id,'DELETE');show(current)}catch(x){say(x.message)}}
+    $('#login').onsubmit=async e=>{e.preventDefault();const f=e.target;auth='Basic '+btoa(f.u.value+':'+f.p.value);try{role=(await api('me')).role;f.remove();$('#app').classList.replace('d-none','d-flex');$('#app').classList.add('flex-column','flex-md-row');$('nav').innerHTML=Object.keys(pages).map(p=>`<button onclick="show('${p}')">${p}</button>`).join('');show('Dashboard')}catch(x){alert(x.message)}};
+</script>
+</body>
+</html>
